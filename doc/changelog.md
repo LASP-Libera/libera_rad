@@ -1,5 +1,16 @@
 # Version Changes
 
+## 0.11.0
+
+- **Breaking:** `libera-rad cal-combine` takes its processing step from the input manifest's `configuration["processing_step_id"]`, a `cal-combine-*` step of `libera_utils`, instead of the `LIBERA_CAL_OBSID` environment variable, which is no longer read. The step names the ObsID, its TRIMMED and CAL products and its inputs through the `libera_utils.obsids` registry. The event is the one file of the ObsID's TRIMMED product in the manifest's files, found by product, not position.
+- **Breaking:** Require `libera-utils >=5.31.0,<6.0.0`, the release whose `cal_combiner_inputs.csv` declares AZROT-CK and ELSCAN-CK as inputs of the SWC, LWC and solar ObsIDs. Since 5.26.0 each calibration ObsID has its own TRIMMED product and combiner step, and the calibration families (`*_family_trimmed`, `get_family_specs`) are gone. `CAL_EVENT_BY_OBSID`, `SUPPORTED_CAL_FAMILIES`, `LIBERA_CAL_OBSID_ENV`, `resolve_cal_obsid_from_env`, `family_needs_azimuth_elevation_positions` and `config.CAL_FAMILY_PRODUCT_DEFINITIONS` are replaced by `CAL_EVENT_BY_STEP`, `get_cal_event_spec(step)`, `CalRecipe` and `config.CAL_RECIPE_PRODUCT_DEFINITIONS`.
+- Each ObsID's merge recipe (gain, SWC, LWC or solar) is the one whose companions equal its registry L1A inputs less AXIS-SAMPLE, and its kernels are its registry SPICE inputs. Importing `libera_rad.calibration.constants` raises `ValueError` naming the ObsID when its inputs match no recipe, or when an SWC, LWC or solar ObsID does not declare exactly AZROT-CK and ELSCAN-CK (or a gain ObsID declares any SPICE input). An ObsID with no registry inputs yet (lunar) has no recipe.
+- **Breaking:** The manifest must hold exactly the ObsID's inputs, one file each: SWC, LWC and solar manifests must carry one AZROT-CK and one ELSCAN-CK, and a file of any other product, which used to be loaded or skipped with a warning, now raises `ValueError`. AXIS-SAMPLE may be present or absent and is never read.
+- **Breaking:** `read_all_cal_input_data` takes a `CalInputFiles` and returns only the dict of datasets; the kernels are `CalInputFiles.kernel_files`. New: `CalInputFiles`, `select_cal_input_files` (checks a manifest's files against the ObsID's inputs) and `confirm_event_time_range`.
+- A run raises `ValueError` naming the ObsID before anything is written when its step has no recipe, when an input is missing, doubled or not one of the ObsID's inputs, when a companion has no data in the event window, when the event crosses UTC midnight (not supported yet), or when the product's time range would differ from the TRIMMED filename's. The CAL file's time range equals the TRIMMED file's.
+- The NOM-HK ObsID check rejects any other radiometer calibration ObsID in the TRIMMED file, lunar included.
+- The calibration test fixtures take their ObsIDs' TRIMMED product names.
+
 ## 0.10.0
 
 - Require `libera-utils >=5.16.0,<6.0.0` in place of the exact `== 5.10.11` pin. In 5.16.0 a manifest lists its files as path strings without checksums (LASP-Libera/libera_utils#106), so `l1b.read_all_input_data` and `read_all_cal_input_data` read each entry as a path. A manifest in the earlier `{"filename": ..., "checksum": ...}` record format raises `ValidationError` when read.

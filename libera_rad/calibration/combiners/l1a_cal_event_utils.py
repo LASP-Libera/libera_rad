@@ -1,11 +1,11 @@
-"""L1A calibration event utilities — manifest load, slicing, and event building.
+"""L1A calibration event utilities — input selection, slicing, and event building.
 
 Shared helpers for ObsID-dispatched calibration products:
 
-- Load decoded L1A datasets from a calibration input manifest
-- Select the family TRIMMED NOM-HK granule that defines the event
-- Confirm NOM-HK ObsIDs against ``LIBERA_CAL_OBSID``
-- Select companion products and slice them to the NOM-HK event window
+- Check a calibration input manifest's files against the ObsID's inputs and select them
+- Load the decoded L1A datasets
+- Confirm the TRIMMED NOM-HK granule carries the step's ObsID
+- Slice companion products to the NOM-HK event window
 - Merge the selected streams into one calibration event dataset
 """
 
@@ -13,143 +13,155 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 from cloudpathlib import S3Path
-from libera_utils import Manifest, smart_open
-from libera_utils.constants import DataProductIdentifier
+from libera_utils import smart_open
+from libera_utils.constants import DataProductIdentifier, PartitionScheme
 from libera_utils.io.filenaming import LiberaDataProductFilename
 from libera_utils.l1a.packet_slicing import find_sample_dims, slice_l1a_dataset_to_time_window
 from libera_utils.libera_spice.kernel_manager import KernelManager
 
 from libera_rad import geolocation
 from libera_rad.calibration.combiners.l1a_combine import merge_l1a_decoded_datasets
-from libera_rad.calibration.constants import (
-    CAL_EVENT_BY_OBSID,
-    LIBERA_CAL_OBSID_ENV,
-    CalEventSpec,
-)
+from libera_rad.calibration.constants import RAD_CAL_OBSIDS, CalEventSpec
 from libera_rad.version import version as libera_rad_version
 
 logger = logging.getLogger(__name__)
 
-#: Motor CK products required for SWC/LWC/SOLAR Azimuth/Elevation (furnish order).
-_REQUIRED_SPICE_CAL_AZEL: tuple[DataProductIdentifier, ...] = (
-    DataProductIdentifier.spice_az_ck,
-    DataProductIdentifier.spice_el_ck,
-)
-
-#: Families that receive SPICE-derived Azimuth_Position / Elevation_Position, keyed by the
-#: family TRIMMED ProductID. GAIN is a full-rate merge with no motor attitude.
-_AZEL_POSITION_FAMILIES: frozenset[DataProductIdentifier] = frozenset(
-    {
-        DataProductIdentifier.l1a_icie_nom_hk_swc_family_trimmed,
-        DataProductIdentifier.l1a_icie_nom_hk_lwc_family_trimmed,
-        DataProductIdentifier.l1a_icie_nom_hk_solar_family_trimmed,
-    }
-)
 #: Global attribute listing the granules this product was built from.
 _INPUT_FILES_ATTR = "input_files"
 _RAD_SAMPLE_FPE_TIME = "RAD_SAMPLE_FPE_TIME"
 _AZIMUTH_POSITION = "Azimuth_Position"
 _ELEVATION_POSITION = "Elevation_Position"
+#: Format of a filename time; the event partition key format, to the second.
+_FILENAME_TIME_FORMAT = PartitionScheme.EVENT.key_format
 
 
-def read_all_cal_input_data(
-    input_manifest: Manifest,
-    *,
-    require_azel_kernels: bool = True,
-) -> tuple[dict[str, xr.Dataset], list[str]]:
-    """Load decoded L1A datasets and optional AZROT/ELSCAN kernels from a cal manifest.
+@dataclass(frozen=True)
+class CalInputFiles:
+    """The files of one calibration combine, selected from its input manifest."""
 
-    When ``require_azel_kernels`` is true (SWC/LWC/SOLAR), AZROT-CK and ELSCAN-CK
-    are required and returned in furnish order. Other SPICE products on the
-    manifest are skipped with a warning.
+    #: The event's TRIMMED NOM-HK file.
+    trimmed_file: str
+    #: Event start and end, from the TRIMMED filename (UTC, to the second).
+    event_start: datetime
+    event_end: datetime
+    #: One file per companion product, in recipe order.
+    companion_files: tuple[str, ...]
+    #: One file per SPICE product, in furnish order; empty for a recipe without Azimuth/Elevation.
+    kernel_files: tuple[str, ...]
 
-    When ``require_azel_kernels`` is false (GAIN), SPICE products are never
-    required; any ``.bc``/``.bsp`` files on the manifest are skipped.
+
+def select_cal_input_files(files: Sequence[str], event_spec: CalEventSpec) -> CalInputFiles:
+    """Check a manifest's files against the ObsID's inputs and select the ones cal-combine reads.
+
+    The manifest must hold exactly one file of the ObsID's TRIMMED product (the event), exactly
+    one of each companion and SPICE product the recipe reads, at most one of each staged product
+    it does not read (AXIS-SAMPLE), and nothing else. Files are told apart by the ProductID in
+    their names, not by position.
 
     Parameters
     ----------
-    input_manifest : Manifest
-        Calibration combiner input manifest.
-    require_azel_kernels : bool, optional
-        Whether this calibration family needs motor AZROT/ELSCAN kernels.
+    files : collections.abc.Sequence[str]
+        The input manifest's file paths.
+    event_spec : CalEventSpec
+        ObsID-specific calibration event specification.
 
     Returns
     -------
-    dict of {str : xr.Dataset}
-        Decoded L1A datasets keyed by filename.
-    list of str
-        Dynamic kernel paths in furnish order (AZROT then ELSCAN), or empty
-        when kernels are not required.
+    CalInputFiles
+        The TRIMMED file, its event range, and the companion and kernel files.
 
     Raises
     ------
     ValueError
-        If required AZROT/ELSCAN kernels are missing or duplicated.
+        If a file is not named as a Libera data product (raised by ``LiberaDataProductFilename``),
+        or, with a message naming the ObsID, if a file's product is not an input of the ObsID, if a
+        required product is missing or has more than one file, or if the event's TRIMMED filename
+        spans more than one UTC day.
+    """
+    allowed = (
+        event_spec.trimmed_product,
+        *event_spec.companion_products,
+        *event_spec.kernel_products,
+        *event_spec.unread_products,
+    )
+    by_product: dict[DataProductIdentifier, list[str]] = {product: [] for product in allowed}
+    for file in files:
+        product = LiberaDataProductFilename.from_file_path(file).data_product_id
+        if product not in by_product:
+            raise ValueError(
+                f"{event_spec.label}: input {Path(str(file)).name} is a {product.value} file, which is not an "
+                f"input of this ObsID; expected only {[p.value for p in allowed]}"
+            )
+        by_product[product].append(file)
+
+    # Checked before the per-product counts, so an event across midnight, staged with each day's
+    # daily inputs, is reported as such rather than as a doubled input.
+    for trimmed_file in by_product[event_spec.trimmed_product]:
+        parts = LiberaDataProductFilename.from_file_path(trimmed_file).filename_parts
+        if parts.utc_start.date() != parts.utc_end.date():
+            # TODO[LIBSDC-902]: combine events that cross UTC midnight once libera_utils can join a
+            # product's decoded L1A granules across days.
+            raise ValueError(
+                f"{event_spec.label}: event {Path(str(trimmed_file)).name} crosses UTC midnight "
+                f"({parts.utc_start:%Y-%m-%dT%H:%M:%S} to {parts.utc_end:%Y-%m-%dT%H:%M:%S}); cal-combine does not "
+                f"yet join daily inputs across days"
+            )
+
+    for product, product_files in by_product.items():
+        required = product not in event_spec.unread_products
+        if required and not product_files:
+            raise ValueError(f"{event_spec.label}: the input manifest has no {product.value} file")
+        if len(product_files) > 1:
+            names = ", ".join(Path(str(name)).name for name in product_files)
+            raise ValueError(
+                f"{event_spec.label}: the input manifest has {len(product_files)} {product.value} files ({names}); "
+                f"cal-combine takes one calibration event within one UTC day, so one file per product"
+            )
+
+    trimmed_file = by_product[event_spec.trimmed_product][0]
+    parts = LiberaDataProductFilename.from_file_path(trimmed_file).filename_parts
+    return CalInputFiles(
+        trimmed_file=trimmed_file,
+        event_start=parts.utc_start,
+        event_end=parts.utc_end,
+        companion_files=tuple(by_product[product][0] for product in event_spec.companion_products),
+        kernel_files=tuple(by_product[product][0] for product in event_spec.kernel_products),
+    )
+
+
+def read_all_cal_input_data(input_files: CalInputFiles) -> dict[str, xr.Dataset]:
+    """Load the TRIMMED NOM-HK and companion datasets of one calibration combine.
+
+    Parameters
+    ----------
+    input_files : CalInputFiles
+        Files selected by :func:`select_cal_input_files`.
+
+    Returns
+    -------
+    dict of {str : xr.Dataset}
+        Decoded L1A datasets keyed by file path, TRIMMED NOM-HK first.
+
+    Raises
+    ------
     Exception
         If any NetCDF file cannot be opened or is invalid.
     """
     all_data: dict[str, xr.Dataset] = {}
-    spice_files: dict[DataProductIdentifier, str] = {}
-    spice_allowlist = set(_REQUIRED_SPICE_CAL_AZEL)
-
-    for i, filename in enumerate(input_manifest.files):
-        logger.info("Reading file %d/%d: %s", i + 1, len(input_manifest.files), filename)
-        try:
-            if filename.endswith((".bc", ".bsp")):
-                if not require_azel_kernels:
-                    logger.warning("Skipping SPICE kernel %s (not required for this cal family)", filename)
-                    continue
-
-                product_id = LiberaDataProductFilename.from_file_path(filename).data_product_id
-                if product_id not in spice_allowlist:
-                    logger.warning(
-                        "Skipping SPICE file %s (%s); not in required AZROT/ELSCAN set",
-                        filename,
-                        product_id,
-                    )
-                    continue
-
-                if product_id in spice_files:
-                    raise ValueError(
-                        f"Duplicate SPICE data product {product_id} in manifest: "
-                        f"{spice_files[product_id]} and {filename}"
-                    )
-
-                spice_files[product_id] = filename
-                logger.info("Recorded SPICE kernel %s (%s)", filename, product_id)
-            else:
-                with smart_open(filename) as file_handle:
-                    LiberaDataProductFilename.from_file_path(filename)
-                    dataset = xr.open_dataset(file_handle, decode_times=True).load()
-                    all_data[filename] = dataset
-                    logger.info("Successfully loaded dataset: %s", filename)
-        except Exception:
-            logger.error("Failed to process file %s", filename, exc_info=True)
-            raise
-
-    dynamic_kernel_sources: list[str] = []
-    if require_azel_kernels:
-        missing = [product_id for product_id in _REQUIRED_SPICE_CAL_AZEL if product_id not in spice_files]
-        if missing:
-            labels = ", ".join(str(product_id) for product_id in missing)
-            raise ValueError(f"Input manifest missing required SPICE data products: {labels}")
-        dynamic_kernel_sources = [spice_files[product_id] for product_id in _REQUIRED_SPICE_CAL_AZEL]
-
-    logger.info(
-        "Successfully loaded %d datasets and %d SPICE kernel paths",
-        len(all_data),
-        len(dynamic_kernel_sources),
-    )
-    if not all_data:
-        logger.warning("No data files were loaded from manifest")
-
-    return all_data, dynamic_kernel_sources
+    file_names = (input_files.trimmed_file, *input_files.companion_files)
+    for i, file_name in enumerate(file_names):
+        logger.info("Reading file %d/%d: %s", i + 1, len(file_names), file_name)
+        with smart_open(file_name) as file_handle:
+            all_data[file_name] = xr.open_dataset(file_handle, decode_times=True).load()
+    return all_data
 
 
 def attach_azimuth_elevation_positions(
@@ -195,25 +207,14 @@ def attach_azimuth_elevation_positions(
     return cal_event
 
 
-def family_needs_azimuth_elevation_positions(family: DataProductIdentifier) -> bool:
-    """Return True when the calibration family writes Azimuth/Elevation positions.
-
-    Parameters
-    ----------
-    family : DataProductIdentifier
-        Family TRIMMED ProductID (``CalEventSpec.trimmed_product``).
-    """
-    return family in _AZEL_POSITION_FAMILIES
-
-
 def extract_named_nom_hk_dataset(all_data: dict[str, xr.Dataset], event_spec: CalEventSpec) -> tuple[str, xr.Dataset]:
-    """Return the ``(filename, dataset)`` of the event's family TRIMMED NOM-HK granule.
+    """Return the ``(filename, dataset)`` of the event's TRIMMED NOM-HK granule.
 
     The trimmed granule is what defines the calibration event: it carries one ObsID, and its
     packet time range is the window every companion is cropped to.
 
-    Exactly one granule must be present. A family TRIMMED ProductID names a whole calibration
-    family rather than one file: ``nom_hk_trim`` writes one per contiguous ObsID run.
+    Exactly one granule must be present. ``nom_hk_trim`` writes one file per occurrence of an
+    ObsID, so two granules of one TRIMMED product are two events.
 
     Parameters
     ----------
@@ -230,7 +231,7 @@ def extract_named_nom_hk_dataset(all_data: dict[str, xr.Dataset], event_spec: Ca
     Raises
     ------
     ValueError
-        If the family TRIMMED NOM-HK product is absent from the inputs, or if more than one of
+        If the ObsID's TRIMMED NOM-HK product is absent from the inputs, or if more than one of
         its granules is present.
     """
     product_id = event_spec.trimmed_product
@@ -241,12 +242,12 @@ def extract_named_nom_hk_dataset(all_data: dict[str, xr.Dataset], event_spec: Ca
     ]
     if not matches:
         raise ValueError(
-            f"No {product_id.value} granule in the input files; cal-combine requires the "
+            f"{event_spec.label}: no {product_id.value} granule in the input files; cal-combine requires the "
             f"trimmed NOM-HK granule that defines the calibration event"
         )
     if len(matches) > 1:
         raise ValueError(
-            f"Input manifest carries {len(matches)} {product_id.value} granules; cal-combine "
+            f"{event_spec.label}: input manifest carries {len(matches)} {product_id.value} granules; cal-combine "
             f"expects one NOM-HK granule per calibration event: "
             f"{', '.join(Path(str(name)).name for name, _ in matches)}"
         )
@@ -256,7 +257,7 @@ def extract_named_nom_hk_dataset(all_data: dict[str, xr.Dataset], event_spec: Ca
 
 
 def extract_nom_hk_dataset(all_data: dict[str, xr.Dataset], event_spec: CalEventSpec) -> xr.Dataset:
-    """Return the event's family TRIMMED NOM-HK dataset.
+    """Return the event's TRIMMED NOM-HK dataset.
 
     Parameters
     ----------
@@ -274,28 +275,28 @@ def extract_nom_hk_dataset(all_data: dict[str, xr.Dataset], event_spec: CalEvent
 
 
 def confirm_obsid_matches_hk(nom_hk: xr.Dataset, expected_obsid: int) -> None:
-    """Fail-closed confirmation that HK ObsIDs match ``LIBERA_CAL_OBSID``.
+    """Fail-closed confirmation that the TRIMMED NOM-HK carries the step's ObsID and no other.
 
     Parameters
     ----------
     nom_hk : xr.Dataset
         TRIMMED NOM-HK dataset containing ``ICIE__SW_OBSID_RAD``.
     expected_obsid : int
-        ObsID from ``LIBERA_CAL_OBSID``.
+        ObsID of the run's processing step.
 
     Raises
     ------
     ValueError
-        If the HK packets do not consistently match ``expected_obsid``.
+        If ``ICIE__SW_OBSID_RAD`` is missing, does not hold ``expected_obsid``, or holds another
+        radiometer calibration ObsID.
     """
     if "ICIE__SW_OBSID_RAD" not in nom_hk:
         raise ValueError("NOM-HK dataset is missing ICIE__SW_OBSID_RAD required for ObsID confirmation")
     obsids = np.unique(nom_hk["ICIE__SW_OBSID_RAD"].values)
-    known_cal = set(CAL_EVENT_BY_OBSID)
-    present_cal = sorted(int(o) for o in obsids if int(o) in known_cal)
+    present_cal = sorted(int(o) for o in obsids if int(o) in RAD_CAL_OBSIDS)
     if expected_obsid not in present_cal:
         raise ValueError(
-            f"ObsID confirmation failed: {LIBERA_CAL_OBSID_ENV}={expected_obsid} not found in "
+            f"ObsID confirmation failed: ObsID {expected_obsid} not found in "
             f"NOM-HK ICIE__SW_OBSID_RAD values {obsids.tolist()}"
         )
     other_cal = [o for o in present_cal if o != expected_obsid]
@@ -304,7 +305,7 @@ def confirm_obsid_matches_hk(nom_hk: xr.Dataset, expected_obsid: int) -> None:
             f"ObsID confirmation failed: NOM-HK contains additional calibration ObsIDs {other_cal}; "
             f"expected only {expected_obsid}"
         )
-    logger.info("Confirmed NOM-HK ObsIDs are consistent with %s=%d", LIBERA_CAL_OBSID_ENV, expected_obsid)
+    logger.info("Confirmed NOM-HK ObsIDs are consistent with ObsID %d", expected_obsid)
 
 
 def nom_hk_event_window(nom_hk: xr.Dataset) -> tuple[np.datetime64, np.datetime64]:
@@ -334,13 +335,13 @@ def nom_hk_event_window(nom_hk: xr.Dataset) -> tuple[np.datetime64, np.datetime6
 
 
 def _extract_named_input_dataset(
-    all_data: dict[str, xr.Dataset], product_id: DataProductIdentifier
+    all_data: dict[str, xr.Dataset], product_id: DataProductIdentifier, event_spec: CalEventSpec
 ) -> tuple[str, xr.Dataset]:
     """Return the ``(filename, dataset)`` matching ``product_id`` from the loaded inputs."""
     for file_name in all_data:
         if LiberaDataProductFilename.from_file_path(file_name).data_product_id == product_id.value:
             return file_name, all_data[file_name]
-    raise ValueError("No dataset found in input files: " + product_id.value)
+    raise ValueError(f"{event_spec.label}: no {product_id.value} dataset in the input files")
 
 
 def select_and_slice_event_inputs(
@@ -383,7 +384,7 @@ def select_and_slice_event_inputs(
     sliced_companions: list[xr.Dataset] = []
     input_file_names: list[str] = [nom_hk_file_name]
     for product_id in event_spec.companion_products:
-        companion_file_name, companion = _extract_named_input_dataset(all_data, product_id)
+        companion_file_name, companion = _extract_named_input_dataset(all_data, product_id, event_spec)
         sliced = slice_l1a_dataset_to_time_window(companion, t0, t1)
         sample_dims = sorted(find_sample_dims(companion))
         logger.info(
@@ -396,8 +397,8 @@ def select_and_slice_event_inputs(
         empty_dims = [dim for dim in ("PACKET", *sample_dims) if sliced.sizes.get(dim, 0) == 0]
         if empty_dims:
             raise ValueError(
-                f"Companion product {product_id.value} has no data on {', '.join(empty_dims)} inside "
-                f"NOM-HK event window [{t0} — {t1}]"
+                f"{event_spec.label}: companion product {product_id.value} has no data on "
+                f"{', '.join(empty_dims)} inside NOM-HK event window [{t0} — {t1}]"
             )
         sliced_companions.append(sliced)
         input_file_names.append(companion_file_name)
@@ -416,9 +417,9 @@ def _merge_event_streams(all_data: dict[str, xr.Dataset], event_spec: CalEventSp
 def build_event_dataset(all_data: dict[str, xr.Dataset], event_spec: CalEventSpec) -> xr.Dataset:
     """Build one ObsID calibration event dataset for ``event_spec.trimmed_product``.
 
-    Every family uses the same select → slice → merge path.
+    Every recipe uses the same select → slice → merge path.
 
-    Sets ``source_obsids``, ``algorithm_version`` and ``date_created`` so every family writes a
+    Sets ``source_obsids``, ``algorithm_version`` and ``date_created`` so every recipe writes a
     uniform product header. ``date_created`` must be set here because the merge inherits its
     attributes from the NOM-HK input, whose timestamp is the Step-1 trim's, not this run's.
 
@@ -467,3 +468,37 @@ def add_input_files(cal_event: xr.Dataset, file_names: Sequence[str | Path | S3P
             existing.append(base_name)
     cal_event.attrs[_INPUT_FILES_ATTR] = existing
     return cal_event
+
+
+def confirm_event_time_range(cal_event: xr.Dataset, event_spec: CalEventSpec, input_files: CalInputFiles) -> None:
+    """Confirm the product will be named with its TRIMMED file's time range.
+
+    The product filename is stamped from the minimum and maximum of ``event_spec.time_variable``
+    at one-second resolution, so those must equal the TRIMMED filename's start and end: a CAL
+    file covers exactly its calibration event.
+
+    Parameters
+    ----------
+    cal_event : xr.Dataset
+        Merged calibration event dataset, before it is written.
+    event_spec : CalEventSpec
+        ObsID-specific calibration event specification.
+    input_files : CalInputFiles
+        The run's selected inputs, carrying the TRIMMED filename's range.
+
+    Raises
+    ------
+    ValueError
+        If ``event_spec.time_variable`` is missing, or its range differs from the TRIMMED
+        filename's.
+    """
+    if event_spec.time_variable not in cal_event:
+        raise ValueError(f"{event_spec.label}: calibration event dataset is missing {event_spec.time_variable}")
+    times = cal_event[event_spec.time_variable].values
+    product_range = tuple(pd.Timestamp(t).strftime(_FILENAME_TIME_FORMAT) for t in (times.min(), times.max()))
+    event_range = tuple(t.strftime(_FILENAME_TIME_FORMAT) for t in (input_files.event_start, input_files.event_end))
+    if product_range != event_range:
+        raise ValueError(
+            f"{event_spec.label}: {event_spec.time_variable} spans {product_range[0]}-{product_range[1]}, but the "
+            f"TRIMMED file {Path(str(input_files.trimmed_file)).name} names {event_range[0]}-{event_range[1]}"
+        )

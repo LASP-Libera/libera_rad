@@ -5,8 +5,6 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 import xarray as xr
-from libera_utils.constants import DataProductIdentifier, ManifestType
-from libera_utils.io.manifest import Manifest
 
 from libera_rad.calibration.combiners import l1a_cal_event_utils as utils
 
@@ -53,93 +51,3 @@ class TestAttachAzimuthElevationPositions:
         event = xr.Dataset({"x": ("PACKET", [1])})
         with pytest.raises(ValueError, match="RAD_SAMPLE_FPE_TIME"):
             utils.attach_azimuth_elevation_positions(event, ["az.bc", "el.bc"])
-
-
-class TestReadAllCalInputData:
-    """Tests for read_all_cal_input_data kernel intake."""
-
-    def test_requires_azel_kernels(self):
-        az_file = "/data/LIBERA_SPICE_AZROT-CK_V001_20200101T000000_20200101T010000_R1.bc"
-        el_file = "/data/LIBERA_SPICE_ELSCAN-CK_V001_20200101T000000_20200101T010000_R1.bc"
-        nc_file = "/data/LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
-        manifest = Manifest(manifest_type=ManifestType.INPUT, files=[nc_file, az_file, el_file], configuration={})
-
-        mock_ds = xr.Dataset({"x": ("PACKET", [1])})
-        mock_handle = MagicMock()
-        mock_handle.__enter__ = MagicMock(return_value=mock_handle)
-        mock_handle.__exit__ = MagicMock(return_value=False)
-
-        with (
-            patch("libera_rad.calibration.combiners.l1a_cal_event_utils.smart_open", return_value=mock_handle),
-            patch("libera_rad.calibration.combiners.l1a_cal_event_utils.xr.open_dataset") as mock_open,
-            patch(
-                "libera_rad.calibration.combiners.l1a_cal_event_utils.LiberaDataProductFilename.from_file_path"
-            ) as mock_from_path,
-        ):
-            mock_open.return_value.load.return_value = mock_ds
-
-            def _product_id(path: str):
-                mock_fn = MagicMock()
-                if "AZROT" in path:
-                    mock_fn.data_product_id = DataProductIdentifier.spice_az_ck
-                elif "ELSCAN" in path:
-                    mock_fn.data_product_id = DataProductIdentifier.spice_el_ck
-                else:
-                    mock_fn.data_product_id = DataProductIdentifier.l1a_icie_nom_hk_decoded
-                return mock_fn
-
-            mock_from_path.side_effect = _product_id
-            data, kernels = utils.read_all_cal_input_data(manifest, require_azel_kernels=True)
-
-        assert nc_file in data
-        assert kernels == [az_file, el_file]
-
-    def test_missing_azel_raises(self):
-        nc_file = "/data/LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
-        manifest = Manifest(manifest_type=ManifestType.INPUT, files=[nc_file], configuration={})
-
-        mock_ds = xr.Dataset({"x": ("PACKET", [1])})
-        mock_handle = MagicMock()
-        mock_handle.__enter__ = MagicMock(return_value=mock_handle)
-        mock_handle.__exit__ = MagicMock(return_value=False)
-
-        with (
-            patch("libera_rad.calibration.combiners.l1a_cal_event_utils.smart_open", return_value=mock_handle),
-            patch("libera_rad.calibration.combiners.l1a_cal_event_utils.xr.open_dataset") as mock_open,
-            patch(
-                "libera_rad.calibration.combiners.l1a_cal_event_utils.LiberaDataProductFilename.from_file_path"
-            ) as mock_from_path,
-        ):
-            mock_open.return_value.load.return_value = mock_ds
-            mock_fn = MagicMock()
-            mock_fn.data_product_id = DataProductIdentifier.l1a_icie_nom_hk_decoded
-            mock_from_path.return_value = mock_fn
-            with pytest.raises(ValueError, match="missing required SPICE data products"):
-                utils.read_all_cal_input_data(manifest, require_azel_kernels=True)
-
-    def test_gain_path_skips_spice(self, caplog):
-        az_file = "/data/LIBERA_SPICE_AZROT-CK_V001_20200101T000000_20200101T010000_R1.bc"
-        nc_file = "/data/LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
-        manifest = Manifest(manifest_type=ManifestType.INPUT, files=[nc_file, az_file], configuration={})
-
-        mock_ds = xr.Dataset({"x": ("PACKET", [1])})
-        mock_handle = MagicMock()
-        mock_handle.__enter__ = MagicMock(return_value=mock_handle)
-        mock_handle.__exit__ = MagicMock(return_value=False)
-
-        with (
-            patch("libera_rad.calibration.combiners.l1a_cal_event_utils.smart_open", return_value=mock_handle),
-            patch("libera_rad.calibration.combiners.l1a_cal_event_utils.xr.open_dataset") as mock_open,
-            patch(
-                "libera_rad.calibration.combiners.l1a_cal_event_utils.LiberaDataProductFilename.from_file_path"
-            ) as mock_from_path,
-        ):
-            mock_open.return_value.load.return_value = mock_ds
-            mock_fn = MagicMock()
-            mock_fn.data_product_id = DataProductIdentifier.l1a_icie_nom_hk_decoded
-            mock_from_path.return_value = mock_fn
-            data, kernels = utils.read_all_cal_input_data(manifest, require_azel_kernels=False)
-
-        assert nc_file in data
-        assert kernels == []
-        assert "Skipping SPICE kernel" in caplog.text

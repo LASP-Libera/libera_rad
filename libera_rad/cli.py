@@ -62,7 +62,7 @@ def parse_cli_args(cli_args: list | None = None):
     parser = argparse.ArgumentParser(
         prog="libera-rad",
         description="Libera radiometer science data processing CLI",
-        epilog="Calibration combine: libera-rad cal-combine <manifest> (also needs LIBERA_CAL_OBSID)",
+        epilog="Calibration combine: libera-rad cal-combine <manifest>",
     )
     parser.add_argument(
         "--version",

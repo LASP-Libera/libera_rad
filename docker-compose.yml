@@ -7,8 +7,9 @@ services:
       context: .
       target: libera-rad
 
-  # ObsID-dispatched calibration combine (same image as rad; requires LIBERA_CAL_OBSID).
-  # Example: LIBERA_CAL_OBSID=512 PROCESSING_PATH=./out docker compose run cal-combine /path/to/manifest.json
+  # ObsID-dispatched calibration combine (same image as rad); the manifest's
+  # configuration["processing_step_id"] names the cal-combine-* step.
+  # Example: PROCESSING_PATH=./out docker compose run cal-combine /path/to/manifest.json
   cal-combine:
     platform: linux/amd64
     image: libera-radiometer:latest

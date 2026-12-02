@@ -1,24 +1,23 @@
 import pytest
 import xarray as xr
-from libera_utils.constants import DataProductIdentifier
-from libera_utils.obsids import (
-    NomHkObsidSource,
-    ObsIdKind,
-    get_family_inputs,
-    get_family_specs,
-    get_obsid_spec,
-    iter_trim_eligible,
-)
+from libera_utils.constants import DataLevel, DataProductIdentifier, ProcessingStepIdentifier
+from libera_utils.obsids import NomHkObsidSource, get_combiner_inputs, get_obsid_spec, iter_trim_eligible
 
+from libera_rad.calibration import constants
 from libera_rad.calibration.constants import (
-    CAL_EVENT_BY_OBSID,
-    SUPPORTED_CAL_FAMILIES,
+    AZEL_KERNEL_PRODUCTS,
+    AZEL_RECIPES,
+    CAL_EVENT_BY_STEP,
+    RAD_CAL_OBSIDS,
+    RAD_COMBINER_OBSIDS,
+    UNREAD_COMBINER_INPUTS,
+    CalRecipe,
     ChannelName,
     find_channel_variable,
     get_cal_event_spec,
     get_channel_name_enum,
 )
-from libera_rad.config import CAL_FAMILY_PRODUCT_DEFINITIONS
+from libera_rad.config import CAL_RECIPE_PRODUCT_DEFINITIONS
 
 
 class TestFindChannelVariable:
@@ -69,83 +68,103 @@ class TestGetChannelNameEnum:
 
 
 class TestCalEventRegistry:
-    """Guards for family derivation from libera_utils ObsIDs."""
+    """Guards for deriving each combiner step's recipe from libera_utils.obsids."""
 
-    def test_supported_events_match_utils_products(self):
-        for obsid, spec in CAL_EVENT_BY_OBSID.items():
-            utils_spec = get_obsid_spec(NomHkObsidSource.RAD, obsid)
-            assert spec.cal_product is utils_spec.cal_product
-            assert spec.trimmed_product is utils_spec.trimmed_product
-            assert get_cal_event_spec(obsid) == spec
+    def test_supported_steps_are_the_gain_swc_lwc_and_solar_obsids(self):
+        expected = {512, 515, *range(256, 262), *range(320, 325), *range(384, 396)}
+        assert {event.obsid for event in CAL_EVENT_BY_STEP.values()} == expected
 
-    def test_registry_excludes_unsupported_rad_cal(self):
-        """Lunar (and similar) RAD_CAL ObsIDs stay in utils but are not cal-combine yet."""
-        supported: set[int] = set()
-        unsupported: set[int] = set()
-        for obsid_spec in iter_trim_eligible(NomHkObsidSource.RAD):
-            if obsid_spec.kind is not ObsIdKind.RAD_CAL or obsid_spec.cal_product is None:
-                continue
-            if obsid_spec.trimmed_product in SUPPORTED_CAL_FAMILIES:
-                supported.add(obsid_spec.obsid)
-            else:
-                unsupported.add(obsid_spec.obsid)
-        assert unsupported  # lunar entries exist in utils
-        assert unsupported.isdisjoint(CAL_EVENT_BY_OBSID)
-        assert set(CAL_EVENT_BY_OBSID) == supported
+    def test_supported_events_match_utils_registry(self):
+        for step, event in CAL_EVENT_BY_STEP.items():
+            utils_spec = get_obsid_spec(NomHkObsidSource.RAD, event.obsid)
+            assert event.step is step
+            assert step.products == [event.cal_product]
+            assert event.cal_product is utils_spec.cal_product
+            assert event.trimmed_product is utils_spec.trimmed_product
+            assert get_cal_event_spec(step) == event
 
-    def test_supported_families_cover_their_whole_utils_family(self):
-        """Every ObsID utils puts in a supported family is dispatchable, with its own CAL product."""
-        for family in SUPPORTED_CAL_FAMILIES:
-            members = get_family_specs(family)
-            assert members
-            cal_products = {member.cal_product for member in members}
-            assert len(cal_products) == len(members)  # one CAL product per ObsID
-            for member in members:
-                event = CAL_EVENT_BY_OBSID[member.obsid]
-                assert event.trimmed_product is family
-                assert event.cal_product is member.cal_product
+    def test_recipe_companions_are_exactly_the_registry_inputs_it_reads(self):
+        for event in CAL_EVENT_BY_STEP.values():
+            inputs = set(get_combiner_inputs(event.trimmed_product))
+            l1a_inputs = {p for p in inputs if p.data_level is DataLevel.L1A}
+            assert set(event.companion_products) == l1a_inputs - UNREAD_COMBINER_INPUTS
+            assert set(event.unread_products) <= inputs
 
-    def test_merge_recipe_is_a_subset_of_the_deployed_family_inputs(self):
-        """Anything merged must also be staged on the manifest by the family's cdk node.
+    def test_azel_recipes_furnish_the_motor_cks(self):
+        for event in CAL_EVENT_BY_STEP.values():
+            expected = AZEL_KERNEL_PRODUCTS if event.recipe in AZEL_RECIPES else ()
+            assert event.kernel_products == expected
+            assert set(event.kernel_products) <= set(get_combiner_inputs(event.trimmed_product))
 
-        ``get_family_inputs`` is the deployed input set and is a superset: SWC/LWC/SOLAR also
-        stage AXIS-SAMPLE, the encoder source of the motor CKs, which cal-combine does not merge.
-        """
-        for event in CAL_EVENT_BY_OBSID.values():
-            staged = set(get_family_inputs(event.trimmed_product))
-            assert set(event.companion_products) <= staged, event.trimmed_product
+    @staticmethod
+    def _derive_with_inputs(monkeypatch, step: ProcessingStepIdentifier, inputs: tuple[DataProductIdentifier, ...]):
+        monkeypatch.setattr(constants, "get_combiner_inputs", lambda trimmed: inputs)
+        return constants._cal_event_from_obsid_spec(RAD_COMBINER_OBSIDS[step])
 
-    def test_every_supported_family_has_a_product_definition(self):
-        assert set(CAL_FAMILY_PRODUCT_DEFINITIONS) == set(SUPPORTED_CAL_FAMILIES)
+    def test_obsid_without_registry_inputs_has_no_event(self, monkeypatch):
+        assert self._derive_with_inputs(monkeypatch, ProcessingStepIdentifier.cal_combine_gain, ()) is None
 
-    def test_unknown_obsid_raises(self):
-        with pytest.raises(ValueError, match="Unknown RAD ObsID 999"):
-            get_cal_event_spec(999)
+    def test_inputs_matching_no_recipe_raise_naming_obsid(self, monkeypatch):
+        inputs = (DataProductIdentifier.l1a_icie_rad_full_decoded,)
+        with pytest.raises(ValueError, match=r"ObsID 512 has registry inputs \['l1a_icie_rad_full_decoded'\]"):
+            self._derive_with_inputs(monkeypatch, ProcessingStepIdentifier.cal_combine_gain, inputs)
 
-    def test_known_but_unsupported_obsid_raises(self):
-        """Lunar 513 is in the registry; cal-combine has no family recipe for it."""
-        with pytest.raises(ValueError, match="known but not supported"):
-            get_cal_event_spec(513)
+    def test_azel_recipe_without_registry_cks_raises_naming_obsid(self, monkeypatch):
+        swc = CAL_EVENT_BY_STEP[ProcessingStepIdentifier.cal_combine_swc_405nm]
+        with pytest.raises(ValueError, match="ObsID 257 .*SWC recipe needs SPICE inputs"):
+            self._derive_with_inputs(
+                monkeypatch, ProcessingStepIdentifier.cal_combine_swc_405nm, swc.companion_products
+            )
 
-    def test_noise_is_distinct_event_on_the_gain_family(self):
-        """Noise cal (ObsID 515) is its own event/product but combines on the gain family."""
-        gain = get_cal_event_spec(512)
-        noise = get_cal_event_spec(515)
+    def test_gain_with_registry_cks_raises_naming_obsid(self, monkeypatch):
+        gain = CAL_EVENT_BY_STEP[ProcessingStepIdentifier.cal_combine_gain]
+        with pytest.raises(ValueError, match="ObsID 512 .*GAIN recipe needs SPICE inputs \\[\\]"):
+            self._derive_with_inputs(
+                monkeypatch,
+                ProcessingStepIdentifier.cal_combine_gain,
+                (*gain.companion_products, *AZEL_KERNEL_PRODUCTS),
+            )
 
-        # Distinct calibration event with its own CAL product, sharing the family TRIMMED product.
-        assert noise.obsid != gain.obsid
+    def test_every_recipe_has_a_product_definition(self):
+        assert set(CAL_RECIPE_PRODUCT_DEFINITIONS) == set(CalRecipe)
+        for path in CAL_RECIPE_PRODUCT_DEFINITIONS.values():
+            assert path.exists(), path
+
+    def test_combiner_steps_cover_every_radiometer_trimmed_product(self):
+        assert {spec.obsid for spec in RAD_COMBINER_OBSIDS.values()} == {
+            spec.obsid for spec in iter_trim_eligible(NomHkObsidSource.RAD)
+        }
+        assert set(RAD_CAL_OBSIDS) == {spec.obsid for spec in RAD_COMBINER_OBSIDS.values()}
+
+    @pytest.mark.parametrize(
+        ("step", "obsid"),
+        [
+            (ProcessingStepIdentifier.cal_combine_lunar_south_pole, 448),
+            (ProcessingStepIdentifier.cal_combine_rad_viirs_lunar_pos_start, 513),
+        ],
+    )
+    def test_step_without_recipe_raises_naming_obsid(self, step, obsid):
+        with pytest.raises(ValueError, match=f"ObsID {obsid} .* has no libera_rad combine recipe"):
+            get_cal_event_spec(step)
+
+    def test_non_radiometer_combiner_step_raises(self):
+        with pytest.raises(ValueError, match="is not a radiometer cal-combine step"):
+            get_cal_event_spec(ProcessingStepIdentifier.l1b_rad)
+
+    def test_noise_is_its_own_step_on_the_gain_recipe(self):
+        gain = get_cal_event_spec(ProcessingStepIdentifier.cal_combine_gain)
+        noise = get_cal_event_spec(ProcessingStepIdentifier.cal_combine_noise)
+
+        assert noise.obsid == 515
         assert noise.cal_product is DataProductIdentifier.cal_noise
-        assert noise.trimmed_product is gain.trimmed_product
-        assert noise.trimmed_product is DataProductIdentifier.l1a_icie_nom_hk_gain_family_trimmed
-
-        # ...combined with gain's full-rate merge recipe.
+        assert noise.trimmed_product is DataProductIdentifier.l1a_icie_nom_hk_noise_trimmed
+        assert noise.trimmed_product is not gain.trimmed_product
+        assert noise.recipe is gain.recipe is CalRecipe.GAIN
         assert noise.companion_products == gain.companion_products
-        assert noise.time_variable == gain.time_variable
 
     def test_all_five_lwc_temperatures_supported(self):
-        """LWC ObsIDs 320-324 all resolve to the lwc family."""
         lwc_obsids = {320: "LWC-310K", 321: "LWC-320K", 322: "LWC-335K", 323: "LWC-300K", 324: "LWC-305K"}
+        lwc_events = {e.obsid: e for e in CAL_EVENT_BY_STEP.values() if e.recipe is CalRecipe.LWC}
+        assert set(lwc_events) == set(lwc_obsids)
         for obsid, product_value in lwc_obsids.items():
-            spec = get_cal_event_spec(obsid)
-            assert spec.trimmed_product is DataProductIdentifier.l1a_icie_nom_hk_lwc_family_trimmed
-            assert spec.cal_product.value == product_value
+            assert lwc_events[obsid].cal_product.value == product_value
