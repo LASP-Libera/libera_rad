@@ -5,7 +5,8 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 import xarray as xr
-from libera_utils.constants import DataProductIdentifier
+from libera_utils.constants import DataProductIdentifier, ManifestType
+from libera_utils.io.manifest import Manifest
 
 from libera_rad.calibration.combiners import l1a_cal_event_utils as utils
 
@@ -58,15 +59,10 @@ class TestReadAllCalInputData:
     """Tests for read_all_cal_input_data kernel intake."""
 
     def test_requires_azel_kernels(self):
-        az_name = "LIBERA_SPICE_AZROT-CK_V001_20200101T000000_20200101T010000_R1.bc"
-        el_name = "LIBERA_SPICE_ELSCAN-CK_V001_20200101T000000_20200101T010000_R1.bc"
-        nc_name = "LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
-
-        az_file = az_name
-        el_file = el_name
-        nc_file = nc_name
-        manifest = MagicMock()
-        manifest.files = [nc_file, az_file, el_file]
+        az_file = "/data/LIBERA_SPICE_AZROT-CK_V001_20200101T000000_20200101T010000_R1.bc"
+        el_file = "/data/LIBERA_SPICE_ELSCAN-CK_V001_20200101T000000_20200101T010000_R1.bc"
+        nc_file = "/data/LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
+        manifest = Manifest(manifest_type=ManifestType.INPUT, files=[nc_file, az_file, el_file], configuration={})
 
         mock_ds = xr.Dataset({"x": ("PACKET", [1])})
         mock_handle = MagicMock()
@@ -95,14 +91,12 @@ class TestReadAllCalInputData:
             mock_from_path.side_effect = _product_id
             data, kernels = utils.read_all_cal_input_data(manifest, require_azel_kernels=True)
 
-        assert nc_name in data
-        assert kernels == [az_name, el_name]
+        assert nc_file in data
+        assert kernels == [az_file, el_file]
 
     def test_missing_azel_raises(self):
-        nc_name = "LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
-        nc_file = nc_name
-        manifest = MagicMock()
-        manifest.files = [nc_file]
+        nc_file = "/data/LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
+        manifest = Manifest(manifest_type=ManifestType.INPUT, files=[nc_file], configuration={})
 
         mock_ds = xr.Dataset({"x": ("PACKET", [1])})
         mock_handle = MagicMock()
@@ -124,12 +118,9 @@ class TestReadAllCalInputData:
                 utils.read_all_cal_input_data(manifest, require_azel_kernels=True)
 
     def test_gain_path_skips_spice(self, caplog):
-        az_name = "LIBERA_SPICE_AZROT-CK_V001_20200101T000000_20200101T010000_R1.bc"
-        nc_name = "LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
-        az_file = az_name
-        nc_file = nc_name
-        manifest = MagicMock()
-        manifest.files = [nc_file, az_file]
+        az_file = "/data/LIBERA_SPICE_AZROT-CK_V001_20200101T000000_20200101T010000_R1.bc"
+        nc_file = "/data/LIBERA_L1A_NOM-HK-DECODED_V5-8-5_20200101T000000_20200101T010000_R1.nc"
+        manifest = Manifest(manifest_type=ManifestType.INPUT, files=[nc_file, az_file], configuration={})
 
         mock_ds = xr.Dataset({"x": ("PACKET", [1])})
         mock_handle = MagicMock()
@@ -149,6 +140,6 @@ class TestReadAllCalInputData:
             mock_from_path.return_value = mock_fn
             data, kernels = utils.read_all_cal_input_data(manifest, require_azel_kernels=False)
 
-        assert nc_name in data
+        assert nc_file in data
         assert kernels == []
         assert "Skipping SPICE kernel" in caplog.text

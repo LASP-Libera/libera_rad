@@ -8,11 +8,20 @@ import pandas as pd
 import pytest
 import spiceypy as sp
 import xarray as xr
-from libera_utils.constants import DataProductIdentifier
+from libera_utils.constants import DataProductIdentifier, ManifestType
 from libera_utils.io.manifest import Manifest
 
 from libera_rad import l1b
 from libera_rad.constants import MOON_IN_FOV_FILL_VALUE
+
+_R = "_R20260402T192956000000"
+
+
+def _input_manifest(*names: str, **configuration) -> Manifest:
+    """Build an input manifest listing each named file under /data, without checking that the files exist."""
+    return Manifest(
+        manifest_type=ManifestType.INPUT, files=[f"/data/{name}" for name in names], configuration=configuration
+    )
 
 
 class TestRequireSpiceInputs:
@@ -29,18 +38,16 @@ class TestReadAllInputData:
     """Tests for read_all_input_data function."""
 
     @pytest.fixture
-    def mock_manifest(self):
-        """Create a mock manifest with test files."""
-        manifest = Mock()
-        file_info_1 = "LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549_R20260402T192956000000.nc"
-        file_info_2 = "LIBERA_L1A_NOM-HK-DECODED_V5-4-2_20251120T175950_20251120T190549_R20260402T192956000000.nc"
-        file_info_3 = "LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc"
-        file_info_4 = "LIBERA_SPICE_ELSCAN-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc"
-        file_info_5 = "LIBERA_SPICE_JPSS-SPK_V5-4-2_20251120T000000_20251120T235900_R20260402T192956000000.bsp"
-        file_info_6 = "LIBERA_SPICE_JPSS-CK_V5-4-2_20251120T000000_20251120T235900_R20260402T192956000000.bc"
-        manifest.files = [file_info_1, file_info_2, file_info_3, file_info_4, file_info_5, file_info_6]
-        manifest.configuration = {}
-        return manifest
+    def input_manifest(self):
+        """An input manifest of two L1A products and the four production SPICE kernels."""
+        return _input_manifest(
+            f"LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549{_R}.nc",
+            f"LIBERA_L1A_NOM-HK-DECODED_V5-4-2_20251120T175950_20251120T190549{_R}.nc",
+            f"LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549{_R}.bc",
+            f"LIBERA_SPICE_ELSCAN-CK_V5-5-1_20251120T175950_20251120T190549{_R}.bc",
+            f"LIBERA_SPICE_JPSS-SPK_V5-4-2_20251120T000000_20251120T235900{_R}.bsp",
+            f"LIBERA_SPICE_JPSS-CK_V5-4-2_20251120T000000_20251120T235900{_R}.bc",
+        )
 
     @pytest.fixture
     def mock_dataset(self):
@@ -53,7 +60,7 @@ class TestReadAllInputData:
         )
         return dataset
 
-    def test_read_all_input_data_collects_dynamic_kernel_paths(self, mock_manifest, mock_dataset):
+    def test_read_all_input_data_collects_dynamic_kernel_paths(self, input_manifest, mock_dataset):
         """Manifest kernel paths are returned for KernelManager (no package-local spice directory)."""
         mock_file = Mock()
         mock_file.__enter__ = Mock(return_value=mock_file)
@@ -65,17 +72,12 @@ class TestReadAllInputData:
         ):
             mock_open_dataset.return_value.load.return_value = mock_dataset
 
-            all_data, dynamic_kernel_sources = l1b.read_all_input_data(mock_manifest)
+            all_data, dynamic_kernel_sources = l1b.read_all_input_data(input_manifest)
 
-            assert dynamic_kernel_sources == [
-                "LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc",
-                "LIBERA_SPICE_ELSCAN-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc",
-                "LIBERA_SPICE_JPSS-SPK_V5-4-2_20251120T000000_20251120T235900_R20260402T192956000000.bsp",
-                "LIBERA_SPICE_JPSS-CK_V5-4-2_20251120T000000_20251120T235900_R20260402T192956000000.bc",
-            ]
+            assert dynamic_kernel_sources == input_manifest.files[2:]
             assert len(all_data) == 2
 
-    def test_read_all_input_data_loads_netcdf_files(self, mock_manifest, mock_dataset):
+    def test_read_all_input_data_loads_netcdf_files(self, input_manifest, mock_dataset):
         """Test that NetCDF files are loaded correctly."""
         # Create a mock file handle that xr.open_dataset can use
         mock_file = Mock()
@@ -88,18 +90,11 @@ class TestReadAllInputData:
         ):
             mock_open_dataset.return_value.load.return_value = mock_dataset
 
-            all_data, _ = l1b.read_all_input_data(mock_manifest)
+            all_data, _ = l1b.read_all_input_data(input_manifest)
 
-            assert len(all_data) == 2  # Two NetCDF files
-            assert (
-                "LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549_R20260402T192956000000.nc"
-                in all_data
-            )
-            assert (
-                "LIBERA_L1A_NOM-HK-DECODED_V5-4-2_20251120T175950_20251120T190549_R20260402T192956000000.nc" in all_data
-            )
+            assert list(all_data) == input_manifest.files[:2]
 
-    def test_read_all_input_data_handles_file_not_found(self, mock_manifest):
+    def test_read_all_input_data_handles_file_not_found(self, input_manifest):
         """Test error handling when file is not found."""
         # Create a mock file handle that raises FileNotFoundError when entered
         mock_file = Mock()
@@ -108,20 +103,19 @@ class TestReadAllInputData:
 
         with patch("libera_rad.l1b.smart_open", return_value=mock_file):
             with pytest.raises(FileNotFoundError):
-                l1b.read_all_input_data(mock_manifest)
+                l1b.read_all_input_data(input_manifest)
 
     def test_read_all_input_data_rejects_incomplete_spice_manifest(self):
         """Production mode requires four dynamic SPICE kernels before processing."""
-        manifest = Mock()
-        az_file = "LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc"
-        el_file = "LIBERA_SPICE_ELSCAN-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc"
-        manifest.files = [az_file, el_file]
-        manifest.configuration = {}
+        manifest = _input_manifest(
+            f"LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549{_R}.bc",
+            f"LIBERA_SPICE_ELSCAN-CK_V5-5-1_20251120T175950_20251120T190549{_R}.bc",
+        )
 
         with pytest.raises(ValueError, match="Input manifest missing required SPICE"):
             l1b.read_all_input_data(manifest)
 
-    def test_read_all_input_data_handles_exception_in_processing(self, mock_manifest):
+    def test_read_all_input_data_handles_exception_in_processing(self, input_manifest):
         """Test error handling when processing fails."""
         # Create a mock file handle that works for context manager
         mock_file = Mock()
@@ -133,21 +127,18 @@ class TestReadAllInputData:
             patch("xarray.open_dataset", side_effect=Exception("Processing error")),
         ):
             with pytest.raises(Exception, match="Processing error"):
-                l1b.read_all_input_data(mock_manifest)
+                l1b.read_all_input_data(input_manifest)
 
     def test_read_all_input_data_filters_files_correctly(self, mock_dataset):
         """Test that different file types are handled correctly."""
-        manifest = Mock()
-
-        # Create a mix of file types
-        nc_file = "LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549_R20260402T192956000000.nc"
-        az_file = "LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc"
-        el_file = "LIBERA_SPICE_ELSCAN-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc"
-        bsp_file = "LIBERA_SPICE_JPSS-SPK_V5-4-2_20251120T000000_20251120T235900_R20260402T192956000000.bsp"
-        jpss_ck = "LIBERA_SPICE_JPSS-CK_V5-4-2_20251120T000000_20251120T235900_R20260402T192956000000.bc"
-
-        manifest.files = [nc_file, az_file, el_file, bsp_file, jpss_ck]
-        manifest.configuration = {}
+        manifest = _input_manifest(
+            f"LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549{_R}.nc",
+            f"LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549{_R}.bc",
+            f"LIBERA_SPICE_ELSCAN-CK_V5-5-1_20251120T175950_20251120T190549{_R}.bc",
+            f"LIBERA_SPICE_JPSS-SPK_V5-4-2_20251120T000000_20251120T235900{_R}.bsp",
+            f"LIBERA_SPICE_JPSS-CK_V5-4-2_20251120T000000_20251120T235900{_R}.bc",
+        )
+        nc_file, az_file, el_file, bsp_file, jpss_ck = manifest.files
 
         # Create a mock file handle
         mock_file = Mock()
@@ -175,11 +166,12 @@ class TestReadAllInputData:
         """use_geo false should skip SPICE files and return an empty kernel list."""
         import logging
 
-        manifest = Mock()
-        nc_file = "LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549_R20260402T192956000000.nc"
-        bc_file = "LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc"
-        manifest.files = [nc_file, bc_file]
-        manifest.configuration = {"use_geo": False}
+        manifest = _input_manifest(
+            f"LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549{_R}.nc",
+            f"LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549{_R}.bc",
+            use_geo=False,
+        )
+        nc_file = manifest.files[0]
 
         mock_file = Mock()
         mock_file.__enter__ = Mock(return_value=mock_file)
@@ -202,13 +194,14 @@ class TestReadAllInputData:
         """jpss_only collects only JPSS kernels and warns on motor kernels."""
         import logging
 
-        manifest = Mock()
-        nc_file = "LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549_R20260402T192956000000.nc"
-        az_file = "LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549_R20260402T192956000000.bc"
-        jpss_spk = "LIBERA_SPICE_JPSS-SPK_V5-4-2_20251120T000000_20251120T235900_R20260402T192956000000.bsp"
-        jpss_ck = "LIBERA_SPICE_JPSS-CK_V5-4-2_20251120T000000_20251120T235900_R20260402T192956000000.bc"
-        manifest.files = [nc_file, az_file, jpss_spk, jpss_ck]
-        manifest.configuration = {"jpss_only": True}
+        manifest = _input_manifest(
+            f"LIBERA_L1A_RAD-SAMPLE-DECODED_V5-4-2_20251120T175950_20251120T190549{_R}.nc",
+            f"LIBERA_SPICE_AZROT-CK_V5-5-1_20251120T175950_20251120T190549{_R}.bc",
+            f"LIBERA_SPICE_JPSS-SPK_V5-4-2_20251120T000000_20251120T235900{_R}.bsp",
+            f"LIBERA_SPICE_JPSS-CK_V5-4-2_20251120T000000_20251120T235900{_R}.bc",
+            jpss_only=True,
+        )
+        _, _, jpss_spk, jpss_ck = manifest.files
 
         mock_file = Mock()
         mock_file.__enter__ = Mock(return_value=mock_file)
