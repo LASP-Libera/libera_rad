@@ -108,7 +108,7 @@ def select_cal_input_files(files: Sequence[str], event_spec: CalEventSpec) -> Ca
     for trimmed_file in by_product[event_spec.trimmed_product]:
         parts = LiberaDataProductFilename.from_file_path(trimmed_file).filename_parts
         if parts.utc_start.date() != parts.utc_end.date():
-            # TODO[LIBSDC-902]: combine events that cross UTC midnight once libera_utils can join a
+            # TODO[LIBSDC-965]: combine events that cross UTC midnight once libera_utils can join a
             # product's decoded L1A granules across days.
             raise ValueError(
                 f"{event_spec.label}: event {Path(str(trimmed_file)).name} crosses UTC midnight "
