@@ -9,7 +9,6 @@ import sys
 
 # Local
 from libera_rad import l1b
-from libera_rad.calibration import cal_algorithm
 from libera_rad.version import version as libera_rad_version
 
 
@@ -49,6 +48,9 @@ def parse_cli_args(cli_args: list | None = None):
     # Dispatch cal-combine before the L1B positional parser so the subcommand
     # token is not consumed as a manifest path.
     if cli_args and cli_args[0] == "cal-combine":
+        # Imported here so only cal-combine checks the libera_utils calibration registry.
+        from libera_rad.calibration import cal_algorithm
+
         cal_parser = argparse.ArgumentParser(
             prog="libera-rad cal-combine",
             description="Combine L1A inputs into an ObsID-specific calibration product",

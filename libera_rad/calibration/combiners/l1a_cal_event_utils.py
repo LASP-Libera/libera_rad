@@ -28,8 +28,9 @@ from libera_utils.l1a.packet_slicing import find_sample_dims, slice_l1a_dataset_
 from libera_utils.libera_spice.kernel_manager import KernelManager
 
 from libera_rad import geolocation
+from libera_rad.calibration.cal_registry import RAD_CAL_OBSIDS
 from libera_rad.calibration.combiners.l1a_combine import merge_l1a_decoded_datasets
-from libera_rad.calibration.constants import RAD_CAL_OBSIDS, CalEventSpec
+from libera_rad.calibration.constants import CalEventSpec
 from libera_rad.version import version as libera_rad_version
 
 logger = logging.getLogger(__name__)
@@ -82,9 +83,9 @@ def select_cal_input_files(files: Sequence[str], event_spec: CalEventSpec) -> Ca
     ------
     ValueError
         If a file is not named as a Libera data product (raised by ``LiberaDataProductFilename``),
-        or, with a message naming the ObsID, if a file's product is not an input of the ObsID, if a
-        required product is missing or has more than one file, or if the event's TRIMMED filename
-        spans more than one UTC day.
+        or, with a message naming the ObsID, if a file's product is not an input of the ObsID, if the
+        event's TRIMMED filename spans more than one UTC day, if a required product is missing or has
+        more than one file, or if a daily input's applicable date is not the event's day.
     """
     allowed = (
         event_spec.trimmed_product,
@@ -128,6 +129,18 @@ def select_cal_input_files(files: Sequence[str], event_spec: CalEventSpec) -> Ca
 
     trimmed_file = by_product[event_spec.trimmed_product][0]
     parts = LiberaDataProductFilename.from_file_path(trimmed_file).filename_parts
+    event_day = parts.utc_start.date()
+    for product, product_files in by_product.items():
+        if product is event_spec.trimmed_product:
+            continue
+        for daily_file in product_files:
+            daily_date = LiberaDataProductFilename.from_file_path(daily_file).applicable_date
+            if daily_date != event_day:
+                raise ValueError(
+                    f"{event_spec.label}: daily input {Path(str(daily_file)).name} is for {daily_date}, but the event "
+                    f"{Path(str(trimmed_file)).name} is on {event_day}"
+                )
+
     return CalInputFiles(
         trimmed_file=trimmed_file,
         event_start=parts.utc_start,

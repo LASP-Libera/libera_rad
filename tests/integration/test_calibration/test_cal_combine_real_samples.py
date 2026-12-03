@@ -8,7 +8,7 @@ from libera_utils import Manifest
 from libera_utils.io.filenaming import LiberaDataProductFilename
 
 from libera_rad.calibration.cal_algorithm import algorithm
-from libera_rad.calibration.constants import CAL_EVENT_BY_STEP
+from libera_rad.calibration.cal_registry import CAL_EVENT_BY_STEP
 from tests.integration.test_calibration.cal_test_helpers import (
     assert_azimuth_elevation_positions,
     assert_cal_product_conformance,

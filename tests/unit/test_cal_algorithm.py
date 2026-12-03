@@ -10,7 +10,7 @@ from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifi
 
 from libera_rad.calibration.cal_algorithm import algorithm, read_cal_combine_run
 from libera_rad.calibration.combiners.l1a_cal_event_utils import confirm_obsid_matches_hk
-from tests.unit.test_l1a_cal_event_utils import SWC_405NM, swc_files
+from tests.unit.cal_test_helpers import GAIN, SWC_405NM, product_file, swc_files
 
 
 def input_manifest(files: list[str], step: str | None) -> Manifest:
@@ -81,6 +81,39 @@ class TestAlgorithmWritesNothingOnFailure:
         ):
             algorithm(manifest_path)
 
+        assert list(output_dir.iterdir()) == []
+
+    def test_product_range_differing_from_trimmed_range_writes_nothing(self, tmp_path, monkeypatch):
+        """The range check is the last gate before the write; failing it leaves the output empty."""
+        trimmed = product_file(GAIN.trimmed_product, "20250101T005109", "20250101T005929")
+        daily = [product_file(p, "20250101T000000", "20250101T235959") for p in GAIN.companion_products]
+        manifest_path = input_manifest([trimmed, *daily], "cal-combine-gain").write(tmp_path)
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        monkeypatch.setenv("PROCESSING_PATH", str(output_dir))
+
+        nom_hk = xr.Dataset(
+            {"ICIE__SW_OBSID_RAD": ("PACKET", np.array([512], dtype=np.int32))},
+            coords={"PACKET_ICIE_TIME": ("PACKET", np.array(["2025-01-01T00:51:09"], dtype="datetime64[ns]"))},
+        )
+        shifted_event = xr.Dataset(
+            coords={
+                "NOM_HK_PACKET_ICIE_TIME": (
+                    "NOM_HK_PACKET",
+                    np.array(["2025-01-01T00:51:10", "2025-01-01T00:59:29"], dtype="datetime64[ns]"),
+                )
+            }
+        )
+
+        with (
+            patch("libera_rad.calibration.cal_algorithm.read_all_cal_input_data", return_value={trimmed: nom_hk}),
+            patch("libera_rad.calibration.cal_algorithm.build_event_dataset", return_value=shifted_event),
+            patch("libera_rad.calibration.cal_algorithm.write_libera_data_product") as mock_write,
+            pytest.raises(ValueError, match="ObsID 512 \\(GAIN\\): .*spans 20250101T005110-20250101T005929"),
+        ):
+            algorithm(manifest_path)
+
+        mock_write.assert_not_called()
         assert list(output_dir.iterdir()) == []
 
 

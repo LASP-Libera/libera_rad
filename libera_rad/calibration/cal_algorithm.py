@@ -24,6 +24,7 @@ from libera_utils.io.manifest import resolve_processing_step_id
 from libera_utils.io.netcdf import write_libera_data_product
 from libera_utils.logutil import configure_task_logging
 
+from libera_rad.calibration.cal_registry import RAD_COMBINER_OBSIDS, get_cal_event_spec
 from libera_rad.calibration.combiners.l1a_cal_event_utils import (
     CalInputFiles,
     add_input_files,
@@ -35,7 +36,7 @@ from libera_rad.calibration.combiners.l1a_cal_event_utils import (
     read_all_cal_input_data,
     select_cal_input_files,
 )
-from libera_rad.calibration.constants import RAD_COMBINER_OBSIDS, CalEventSpec, get_cal_event_spec
+from libera_rad.calibration.constants import CalEventSpec
 from libera_rad.config import get_cal_product_definition
 
 logger = logging.getLogger(__name__)

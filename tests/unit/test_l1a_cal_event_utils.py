@@ -5,14 +5,10 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import xarray as xr
-from libera_utils.constants import DataProductIdentifier, LiberaApid, ProcessingStepIdentifier
+from libera_utils.constants import DataProductIdentifier, LiberaApid
 
 from libera_rad.calibration.combiners import l1a_cal_event_utils as utils
-from libera_rad.calibration.constants import CAL_EVENT_BY_STEP
-
-GAIN = CAL_EVENT_BY_STEP[ProcessingStepIdentifier.cal_combine_gain]
-SOLAR_SSW_PRI = CAL_EVENT_BY_STEP[ProcessingStepIdentifier.cal_combine_solar_ssw_pri]
-SOLAR_TOT_PRI = CAL_EVENT_BY_STEP[ProcessingStepIdentifier.cal_combine_solar_tot_pri]
+from tests.unit.cal_test_helpers import GAIN, SOLAR_SSW_PRI, SOLAR_TOT_PRI, SWC_405NM, product_file, swc_files
 
 
 def make_sample_companion(
@@ -268,24 +264,6 @@ class TestExtractNamedNomHkDataset:
             utils.extract_named_nom_hk_dataset(all_data, event_spec)
 
 
-SWC_405NM = CAL_EVENT_BY_STEP[ProcessingStepIdentifier.cal_combine_swc_405nm]
-
-
-def product_file(product: DataProductIdentifier, start: str, end: str) -> str:
-    """Return an S3 path of a Libera product file of ``product`` spanning ``start``-``end``."""
-    level, extension = ("SPICE", "bc") if product.data_level.value == "SPICE" else ("L1A", "nc")
-    return f"s3://bucket/LIBERA_{level}_{product.value}_V5-8-5_{start}_{end}_R20260410T000001000000.{extension}"
-
-
-def swc_files(start: str = "20250101T030640", end: str = "20250101T031036") -> dict[DataProductIdentifier, str]:
-    """Return one file per SWC-405NM input: its TRIMMED event, daily L1A inputs and CKs."""
-    day_start, day_end = "20250101T000000", "20250101T235959"
-    files = {SWC_405NM.trimmed_product: product_file(SWC_405NM.trimmed_product, start, end)}
-    for product in (*SWC_405NM.companion_products, *SWC_405NM.unread_products, *SWC_405NM.kernel_products):
-        files[product] = product_file(product, day_start, day_end)
-    return files
-
-
 class TestSelectCalInputFiles:
     """The manifest's files must be exactly the ObsID's inputs, one file each."""
 
@@ -378,6 +356,15 @@ class TestSelectCalInputFiles:
         ]
         with pytest.raises(ValueError, match="ObsID 257 .*crosses UTC midnight"):
             utils.select_cal_input_files(files, SWC_405NM)
+
+    @pytest.mark.parametrize(
+        "product", [DataProductIdentifier.spice_az_ck, DataProductIdentifier.l1a_icie_rad_sample_decoded]
+    )
+    def test_daily_input_for_another_day_raises_naming_obsid_and_file(self, product):
+        files = swc_files()
+        files[product] = product_file(product, "20250102T000000", "20250102T235959")
+        with pytest.raises(ValueError, match=f"ObsID 257 .*daily input .*{product.value}.* is for 2025-01-02"):
+            utils.select_cal_input_files(list(files.values()), SWC_405NM)
 
 
 class TestReadAllCalInputData:
