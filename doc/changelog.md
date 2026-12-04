@@ -1,5 +1,18 @@
 # Version Changes
 
+## 0.11.0
+
+- **Breaking:** `libera-rad cal-combine` takes its step from the manifest's `configuration["processing_step_id"]`. `LIBERA_CAL_OBSID` is no longer read.
+- **Breaking:** Require `libera-utils >=5.31.1,<6.0.0`. The step's ObsID, products and inputs come from `libera_utils.obsids`.
+- **Breaking:** A manifest must hold exactly the step's inputs, one file each. Any other file raises.
+- **Breaking:** `read_all_cal_input_data` takes a `CalInputFiles` and returns only the datasets.
+- Replace the calibration families with four merge recipes: gain, SWC, LWC and solar. `get_cal_event_spec(step)` in the new `libera_rad.calibration.cal_registry` picks the recipe from the step's inputs.
+- Add `CalRecipe`, `CalInputFiles`, `select_cal_input_files`, `confirm_event_time_range` and `config.CAL_RECIPE_PRODUCT_DEFINITIONS`.
+- Remove `CAL_EVENT_BY_OBSID`, `SUPPORTED_CAL_FAMILIES`, `LIBERA_CAL_OBSID_ENV`, `resolve_cal_obsid_from_env`, `family_needs_azimuth_elevation_positions` and `config.CAL_FAMILY_PRODUCT_DEFINITIONS`.
+- A run raises naming the ObsID, before writing anything, when the step has no recipe, an input is missing or wrong, a daily input is for another day, a companion has no data in the event, or the event crosses UTC midnight.
+- The CAL file's time range equals the TRIMMED file's.
+- The calibration test fixtures take their ObsIDs' TRIMMED product names.
+
 ## 0.10.0
 
 - Require `libera-utils >=5.16.0,<6.0.0` in place of the exact `== 5.10.11` pin. In 5.16.0 a manifest lists its files as path strings without checksums (LASP-Libera/libera_utils#106), so `l1b.read_all_input_data` and `read_all_cal_input_data` read each entry as a path. A manifest in the earlier `{"filename": ..., "checksum": ...}` record format raises `ValidationError` when read.

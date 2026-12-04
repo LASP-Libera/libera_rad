@@ -27,7 +27,8 @@ Libera data-processing system.
 | `libera_rad/config.py`                         | Package-relative paths to bundled data files (`transfer_function.nc`, calibration JSON, product YAML) |
 | `libera_rad/version.py`                        | Version string management                                                                             |
 | `libera_rad/calibration/cal_algorithm.py`      | ObsID-dispatched calibration product algorithm (`libera-rad cal-combine`); `algorithm()` entry point  |
-| `libera_rad/calibration/constants.py`          | L1B science enums; family merge recipes; `CAL_EVENT_BY_OBSID` derived from `libera_utils.obsids`      |
+| `libera_rad/calibration/constants.py`          | L1B science enums; merge recipes                                                                      |
+| `libera_rad/calibration/cal_registry.py`       | `get_cal_event_spec(step)`: a combiner step's ObsID, products and recipe from `libera_utils.obsids`   |
 | `libera_rad/calibration/calibration_models.py` | Pydantic v2 models for ground-calibration data (`LiberaGroundCalibration`, etc.)                      |
 | `libera_rad/calibration/combiners/`            | L1A merge (`l1a_combine`) and event utilities/builders (`l1a_cal_event_utils`)                        |
 | `libera_rad/radiometer/radiance.py`            | Radiance computation functions (numerical and physical methods)                                       |
