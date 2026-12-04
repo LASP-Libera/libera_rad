@@ -30,7 +30,7 @@ from libera_utils.libera_spice.kernel_manager import KernelManager
 from libera_rad import geolocation
 from libera_rad.calibration.cal_registry import RAD_CAL_OBSIDS
 from libera_rad.calibration.combiners.l1a_combine import merge_l1a_decoded_datasets
-from libera_rad.calibration.constants import CalEventSpec
+from libera_rad.calibration.constants import CAL_PRODUCT_TIME_VARIABLE, CalEventSpec
 from libera_rad.version import version as libera_rad_version
 
 logger = logging.getLogger(__name__)
@@ -63,9 +63,8 @@ def select_cal_input_files(files: Sequence[str], event_spec: CalEventSpec) -> Ca
     """Check a manifest's files against the ObsID's inputs and select the ones cal-combine reads.
 
     The manifest must hold exactly one file of the ObsID's TRIMMED product (the event), exactly
-    one of each companion and SPICE product the recipe reads, at most one of each staged product
-    it does not read (AXIS-SAMPLE), and nothing else. Files are told apart by the ProductID in
-    their names, not by position.
+    one of each companion and SPICE product the recipe reads, and nothing else. Files are told
+    apart by the ProductID in their names, not by position.
 
     Parameters
     ----------
@@ -91,7 +90,6 @@ def select_cal_input_files(files: Sequence[str], event_spec: CalEventSpec) -> Ca
         event_spec.trimmed_product,
         *event_spec.companion_products,
         *event_spec.kernel_products,
-        *event_spec.unread_products,
     )
     by_product: dict[DataProductIdentifier, list[str]] = {product: [] for product in allowed}
     for file in files:
@@ -117,8 +115,7 @@ def select_cal_input_files(files: Sequence[str], event_spec: CalEventSpec) -> Ca
             )
 
     for product, product_files in by_product.items():
-        required = product not in event_spec.unread_products
-        if required and not product_files:
+        if not product_files:
             raise ValueError(f"{event_spec.label}: the input manifest has no {product.value} file")
         if len(product_files) > 1:
             names = ", ".join(Path(str(name)).name for name in product_files)
@@ -486,9 +483,10 @@ def add_input_files(cal_event: xr.Dataset, file_names: Sequence[str | Path | S3P
 def confirm_event_time_range(cal_event: xr.Dataset, event_spec: CalEventSpec, input_files: CalInputFiles) -> None:
     """Confirm the product will be named with its TRIMMED file's time range.
 
-    The product filename is stamped from the minimum and maximum of ``event_spec.time_variable``
-    at one-second resolution, so those must equal the TRIMMED filename's start and end: a CAL
-    file covers exactly its calibration event.
+    The product filename is stamped from the minimum and maximum of
+    :data:`~libera_rad.calibration.constants.CAL_PRODUCT_TIME_VARIABLE` at one-second resolution,
+    so those must equal the TRIMMED filename's start and end: a CAL file covers exactly its
+    calibration event.
 
     Parameters
     ----------
@@ -502,16 +500,16 @@ def confirm_event_time_range(cal_event: xr.Dataset, event_spec: CalEventSpec, in
     Raises
     ------
     ValueError
-        If ``event_spec.time_variable`` is missing, or its range differs from the TRIMMED
-        filename's.
+        If :data:`~libera_rad.calibration.constants.CAL_PRODUCT_TIME_VARIABLE` is missing, or its
+        range differs from the TRIMMED filename's.
     """
-    if event_spec.time_variable not in cal_event:
-        raise ValueError(f"{event_spec.label}: calibration event dataset is missing {event_spec.time_variable}")
-    times = cal_event[event_spec.time_variable].values
+    if CAL_PRODUCT_TIME_VARIABLE not in cal_event:
+        raise ValueError(f"{event_spec.label}: calibration event dataset is missing {CAL_PRODUCT_TIME_VARIABLE}")
+    times = cal_event[CAL_PRODUCT_TIME_VARIABLE].values
     product_range = tuple(pd.Timestamp(t).strftime(_FILENAME_TIME_FORMAT) for t in (times.min(), times.max()))
     event_range = tuple(t.strftime(_FILENAME_TIME_FORMAT) for t in (input_files.event_start, input_files.event_end))
     if product_range != event_range:
         raise ValueError(
-            f"{event_spec.label}: {event_spec.time_variable} spans {product_range[0]}-{product_range[1]}, but the "
+            f"{event_spec.label}: {CAL_PRODUCT_TIME_VARIABLE} spans {product_range[0]}-{product_range[1]}, but the "
             f"TRIMMED file {Path(str(input_files.trimmed_file)).name} names {event_range[0]}-{event_range[1]}"
         )

@@ -36,7 +36,7 @@ from libera_rad.calibration.combiners.l1a_cal_event_utils import (
     read_all_cal_input_data,
     select_cal_input_files,
 )
-from libera_rad.calibration.constants import CalEventSpec
+from libera_rad.calibration.constants import CAL_PRODUCT_TIME_VARIABLE, CalEventSpec
 from libera_rad.config import get_cal_product_definition
 
 logger = logging.getLogger(__name__)
@@ -148,7 +148,7 @@ def algorithm(manifest_path: Path | S3Path | argparse.Namespace) -> Path | S3Pat
         data_product_definition=product_definition,
         data=cal_event,
         output_path=dropbox_path,
-        time_variable=event_spec.time_variable,
+        time_variable=CAL_PRODUCT_TIME_VARIABLE,
         strict=True,
     )
 

@@ -2,8 +2,7 @@
 
 Holds the rad-side calibration merge recipes (which companion streams are merged into a CAL
 product), combiner CCSDS field lists and L1B science enums. Matching each calibration ObsID in
-``libera_utils.obsids`` to a recipe is :mod:`libera_rad.calibration.cal_registry`'s, which only
-cal-combine imports.
+``libera_utils.obsids`` to a recipe is :mod:`libera_rad.calibration.cal_registry`'s.
 """
 
 from __future__ import annotations
@@ -48,12 +47,6 @@ AZEL_KERNEL_PRODUCTS: tuple[DataProductIdentifier, ...] = (
     DataProductIdentifier.spice_el_ck,
 )
 
-#: Registry inputs a combiner is staged with but does not read. AXIS-SAMPLE is the encoder
-#: source the AZROT/ELSCAN motor CKs are built from; cal-combine takes the finished CKs instead.
-UNREAD_COMBINER_INPUTS: frozenset[DataProductIdentifier] = frozenset(
-    {DataProductIdentifier.l1a_icie_axis_sample_decoded}
-)
-
 
 class CalRecipe(Enum):
     """Rad merge recipe: which companion L1A streams are merged with the event's TRIMMED NOM-HK.
@@ -70,8 +63,7 @@ class CalRecipe(Enum):
 #: Companion L1A products merged into each recipe's calibration product, in merge order.
 #:
 #: An ObsID combines with the recipe whose companions are exactly its L1A inputs in
-#: ``libera_utils.obsids.get_combiner_inputs``, less :data:`UNREAD_COMBINER_INPUTS`
-#: (:mod:`libera_rad.calibration.cal_registry`).
+#: ``libera_utils.obsids.get_combiner_inputs`` (:mod:`libera_rad.calibration.cal_registry`).
 #: TODO [LIBSDC-811]: Add lunar cals
 RECIPE_COMPANIONS: dict[CalRecipe, tuple[DataProductIdentifier, ...]] = {
     CalRecipe.GAIN: (
@@ -113,11 +105,6 @@ class CalEventSpec:
     companion_products: tuple[DataProductIdentifier, ...]
     #: SPICE products furnished for Azimuth/Elevation; empty for a recipe without them.
     kernel_products: tuple[DataProductIdentifier, ...]
-    #: Registry inputs staged on the manifest that cal-combine does not read.
-    unread_products: tuple[DataProductIdentifier, ...]
-    #: Time coordinate the product filename is stamped from; always
-    #: :data:`CAL_PRODUCT_TIME_VARIABLE`.
-    time_variable: str
 
     @property
     def label(self) -> str:

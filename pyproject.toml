@@ -39,9 +39,7 @@ classifiers = [
 ]
 dependencies = [
     "cloudpathlib[s3]>=0.14.0,<1.0",
-    # 5.31.0 declares the AZROT and ELSCAN CKs as inputs of the SWC, LWC and solar combiners,
-    # which the calibration recipes require.
-    "libera-utils >=5.31.0,<6.0.0",
+    "libera-utils >=5.31.1,<6.0.0",
     "lasp-curryer >= 0.5.2, <1.0",
     "xarray >= 2025.10.1",
     "netcdf4 >=1.7.0,<2.0",

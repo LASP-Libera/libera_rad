@@ -282,12 +282,6 @@ class TestSelectCalInputFiles:
         assert selected.event_start.strftime("%Y%m%dT%H%M%S") == "20250101T030640"
         assert selected.event_end.strftime("%Y%m%dT%H%M%S") == "20250101T031036"
 
-    def test_unread_input_may_be_absent(self):
-        files = swc_files()
-        del files[DataProductIdentifier.l1a_icie_axis_sample_decoded]
-        selected = utils.select_cal_input_files(list(files.values()), SWC_405NM)
-        assert selected.companion_files == tuple(files[p] for p in SWC_405NM.companion_products)
-
     def test_gain_takes_no_kernels(self):
         files = [
             product_file(GAIN.trimmed_product, "20250101T005109", "20250101T005929"),

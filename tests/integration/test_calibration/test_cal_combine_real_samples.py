@@ -8,7 +8,7 @@ from libera_utils import Manifest
 from libera_utils.io.filenaming import LiberaDataProductFilename
 
 from libera_rad.calibration.cal_algorithm import algorithm
-from libera_rad.calibration.cal_registry import CAL_EVENT_BY_STEP
+from libera_rad.calibration.cal_registry import RAD_COMBINER_OBSIDS, get_cal_event_spec
 from tests.integration.test_calibration.cal_test_helpers import (
     assert_azimuth_elevation_positions,
     assert_cal_product_conformance,
@@ -101,7 +101,7 @@ def test_cal_combine_real_sample_event(
 ):
     """Run cal-combine on one real-event manifest and validate cropped output."""
     input_dir, output_dir = cal_io_paths
-    event_spec = next(event for event in CAL_EVENT_BY_STEP.values() if event.obsid == obsid)
+    event_spec = get_cal_event_spec(next(step for step, spec in RAD_COMBINER_OBSIDS.items() if spec.obsid == obsid))
     sample_dir = test_l1a_cal_data_path / sample_subdir
     needs_azel = bool(event_spec.kernel_products)
     spice_kernel_dir = sample_dir / f"obsid_{obsid}" if needs_azel else None

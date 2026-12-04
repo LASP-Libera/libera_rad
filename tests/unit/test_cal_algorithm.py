@@ -26,7 +26,7 @@ class TestReadCalCombineRun:
         files = swc_files()
         event_spec, input_files = read_cal_combine_run(input_manifest(list(files.values()), "cal-combine-swc-405nm"))
 
-        assert event_spec is SWC_405NM
+        assert event_spec == SWC_405NM
         assert event_spec.obsid == 257
         assert event_spec.cal_product is DataProductIdentifier.cal_swc_405nm
         assert input_files.trimmed_file == files[DataProductIdentifier.l1a_icie_nom_hk_swc_405nm_trimmed]
@@ -41,7 +41,7 @@ class TestReadCalCombineRun:
 
     def test_step_without_recipe_raises_naming_obsid(self):
         step = str(ProcessingStepIdentifier.cal_combine_lunar_north_pole)
-        with pytest.raises(ValueError, match="ObsID 449 .* has no libera_rad combine recipe"):
+        with pytest.raises(ValueError, match=r"ObsID 449 .* has combiner inputs \[\] .* match no libera_rad"):
             read_cal_combine_run(input_manifest(list(swc_files().values()), step))
 
     def test_trimmed_file_of_another_obsid_raises(self):
