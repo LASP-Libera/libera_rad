@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from libera_rad.config import (
-    CAL_FAMILY_PRODUCT_DEFINITIONS,
+    CAL_RECIPE_PRODUCT_DEFINITIONS,
     data_path,
     product_config_path,
 )
@@ -14,7 +14,7 @@ from libera_rad.version import version as libera_rad_version
 
 
 def _product_definition_paths() -> list[Path]:
-    return sorted({product_config_path, *CAL_FAMILY_PRODUCT_DEFINITIONS.values()})
+    return sorted({product_config_path, *CAL_RECIPE_PRODUCT_DEFINITIONS.values()})
 
 
 def test_product_definition_algorithm_version_is_dynamic():

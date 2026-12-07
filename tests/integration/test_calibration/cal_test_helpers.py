@@ -178,8 +178,8 @@ def assert_sample_packet_axes_agree(dataset: xr.Dataset) -> None:
 def assert_filename_covers_data(dataset: xr.Dataset, product_path: Path | S3Path | str) -> None:
     """Assert the product filename's time range spans every *sample* time variable in the file.
 
-    Every family names its file from ``NOM_HK_PACKET_ICIE_TIME``: NOM-HK defines the
-    calibration event and is the only time base shared across families. ``*_PACKET_ICIE_TIME``
+    Every recipe names its file from ``NOM_HK_PACKET_ICIE_TIME``: NOM-HK defines the
+    calibration event and is the only time base shared across recipes. ``*_PACKET_ICIE_TIME``
     is deliberately excluded from this check — whole-packet retention and FPE skew let a
     companion's packet timestamps sit outside the stamped range even though its samples do not.
     """
